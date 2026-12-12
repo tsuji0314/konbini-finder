@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="コンビニ検索">
+<title>コンビニ検索</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: -apple-system, "Hiragino Sans", sans-serif; background: #f2f2f7; }
+  #select { display: flex; flex-direction: column; height: 100%; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  h1 { font-size: 28px; margin: 16px 20px 8px; }
+  #list { flex: 1; overflow: auto; margin: 8px 16px; background: #fff; border-radius: 12px; }
+  .chain { display: flex; align-items: center; gap: 12px; padding: 16px; border-bottom: 1px solid #eee; font-size: 17px; }
+  .chain:last-child { border: 0; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; }
+  .chain .check { margin-left: auto; color: #007aff; display: none; }
+  .chain.sel .check { display: block; }
+  button.primary { margin: 12px 16px 16px; padding: 16px; font-size: 17px; font-weight: 600; border: 0; border-radius: 12px; background: #007aff; color: #fff; }
+  button.primary:disabled { background: #b0b0b5; }
+  #mapView { display: none; position: fixed; inset: 0; }
+  #map { position: absolute; inset: 0; }
+  #back { position: absolute; z-index: 1000; top: calc(env(safe-area-inset-top) + 10px); left: 10px; padding: 10px 14px; border: 0; border-radius: 10px; background: #fff; font-size: 16px; box-shadow: 0 1px 6px rgba(0,0,0,.3); }
+  #status { position: absolute; z-index: 1000; top: 50%; left: 50%; transform: translate(-50%,-50%); background: rgba(255,255,255,.95); padding: 16px 20px; border-radius: 12px; text-align: center; max-width: 80%; display: none; }
+  #cards { position: absolute; z-index: 1000; left: 0; right: 0; bottom: 0; display: flex; gap: 12px; overflow-x: auto; padding: 8px 12px calc(env(safe-area-inset-bottom) + 12px); scroll-snap-type: x mandatory; }
+  .card { flex: 0 0 250px; scroll-snap-align: center; background: #fff; border-radius: 14px; padding: 12px 14px; box-shadow: 0 1px 6px rgba(0,0,0,.3); border: 2px solid transparent; }
+  .card.sel { border-color: var(--c); }
+  .card b { display: block; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card span { color: #666; font-size: 14px; }
+  .card a { display: inline-block; margin-top: 8px; padding: 8px 12px; border-radius: 8px; background: var(--c); color: #fff; text-decoration: none; font-size: 14px; }
+</style>
+</head>
+<body>
+<div id="select">
+  <h1>コンビニを選択</h1>
+  <div id="list"></div>
+  <button class="primary" id="go" disabled>マップを表示</button>
+</div>
+<div id="mapView">
+  <button id="back">‹ 戻る</button>
+  <div id="map"></div>
+  <div id="status"></div>
+  <div id="cards"></div>
+</div>
+<script>
+const CHAINS = [
+  { name: "セブン-イレブン",   color: "#f58220", re: "セブン.?イレブン|7.?Eleven|Seven.?Eleven" },
+  { name: "ファミリーマート", color: "#00a73c", re: "ファミリーマート|ファミマ|FamilyMart" },
+  { name: "ローソン",         color: "#0072bc", re: "ローソン|LAWSON" },
+  { name: "ミニストップ",     color: "#e6b800", re: "ミニストップ|MINISTOP" },
+  { name: "デイリーヤマザキ", color: "#d7000f", re: "デイリーヤマザキ|ヤマザキデイリー|Daily.?Yamazaki" },
+  { name: "NewDays",          color: "#009a9a", re: "NewDays|ニューデイズ" },
+];
+let chain = null, map = null, layer = null;
+const $ = id => document.getElementById(id);
+
+// 選択画面
+CHAINS.forEach(c => {
+  const el = document.createElement("div");
+  el.className = "chain";
+  el.innerHTML = `<span class="dot" style="background:${c.color}"></span>${c.name}<span class="check">✔</span>`;
+  el.onclick = () => {
+    chain = c;
+    document.querySelectorAll(".chain").forEach(e => e.classList.remove("sel"));
+    el.classList.add("sel");
+    $("go").disabled = false;
+  };
+  $("list").appendChild(el);
+});
+$("go").onclick = () => { $("select").style.display = "none"; $("mapView").style.display = "block"; startMap(); };
+$("back").onclick = () => { $("mapView").style.display = "none"; $("select").style.display = "flex"; };
+
+function status(msg) { const s = $("status"); s.style.display = msg ? "block" : "none"; s.textContent = msg || ""; }
+
+function startMap() {
+  $("cards").innerHTML = "";
+  status("現在地を取得中…");
+  if (!navigator.geolocation) return status("このブラウザは位置情報に対応していません。");
+  navigator.geolocation.getCurrentPosition(
+    p => search(p.coords.latitude, p.coords.longitude),
+    () => status("位置情報を取得できません。設定 > プライバシー > 位置情報サービス でSafariを許可してください。"),
+    { enableHighAccuracy: true, timeout: 15000 });
+}
+
+function dist(a, b, c, d) {
+  const R = 6371000, r = Math.PI / 180;
+  const x = Math.sin((c - a) * r / 2) ** 2 + Math.cos(a * r) * Math.cos(c * r) * Math.sin((d - b) * r / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+async function search(lat, lon) {
+  if (!map) {
+    map = L.map("map", { zoomControl: false });
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+  }
+  if (layer) layer.remove();
+  layer = L.layerGroup().addTo(map);
+  map.setView([lat, lon], 15);
+  L.circleMarker([lat, lon], { radius: 8, color: "#fff", weight: 3, fillColor: "#007aff", fillOpacity: 1 }).addTo(layer);
+
+  status(`${chain.name}を探しています…`);
+  const c = chain;
+  for (const r of [1500, 5000, 15000]) {
+    const q = `[out:json][timeout:25];nwr["shop"="convenience"]["name"~"${c.re}",i](around:${r},${lat},${lon});out center 60;`;
+    let data;
+    try {
+      const res = await fetch("https://overpass-api.de/api/interpreter", { method: "POST", body: "data=" + encodeURIComponent(q) });
+      data = await res.json();
+    } catch (e) { return status("検索に失敗しました。通信状況を確認してください。"); }
+    const stores = data.elements.map(e => {
+      const la = e.lat ?? e.center?.lat, lo = e.lon ?? e.center?.lon;
+      return { name: e.tags.name || c.name, lat: la, lon: lo, d: dist(lat, lon, la, lo) };
+    }).filter(s => s.lat != null).sort((a, b) => a.d - b.d).slice(0, 20);
+    if (stores.length) { status(""); return show(stores, lat, lon, c); }
+  }
+  status(`${c.name}が近くに見つかりませんでした。`);
+}
+
+function show(stores, lat, lon, c) {
+  const markers = [], cards = [];
+  const box = $("cards");
+  const select = i => {
+    cards.forEach((el, j) => el.classList.toggle("sel", i === j));
+    cards[i].scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+    map.panTo([stores[i].lat, stores[i].lon]);
+  };
+  stores.forEach((s, i) => {
+    const m = L.circleMarker([s.lat, s.lon], { radius: 10, color: "#fff", weight: 2, fillColor: c.color, fillOpacity: 1 }).addTo(layer);
+    m.on("click", () => select(i));
+    markers.push(m);
+    const dt = s.d < 1000 ? Math.round(s.d) + "m" : (s.d / 1000).toFixed(1) + "km";
+    const el = document.createElement("div");
+    el.className = "card"; el.style.setProperty("--c", c.color);
+    el.innerHTML = `<b>${s.name.replace(/</g, "&lt;")}</b><span>現在地から ${dt}</span><br><a href="https://maps.apple.com/?daddr=${s.lat},${s.lon}&dirflg=w">経路を表示</a>`;
+    el.onclick = e => { if (e.target.tagName !== "A") select(i); };
+    box.appendChild(el); cards.push(el);
+  });
+  cards[0].classList.add("sel");
+  map.fitBounds(L.latLngBounds([[lat, lon], ...stores.slice(0, 5).map(s => [s.lat, s.lon])]), { padding: [60, 60], paddingBottomRight: [60, 140] });
+}
+</script>
+</body>
+</html>
