@@ -25,7 +25,10 @@
   button.primary:disabled { background: #b0b0b5; }
   #mapView { display: none; position: fixed; inset: 0; }
   #map { position: absolute; inset: 0; }
-  #back { position: absolute; z-index: 1000; top: calc(env(safe-area-inset-top) + 10px); left: 10px; padding: 10px 14px; border: 0; border-radius: 10px; background: #fff; font-size: 16px; box-shadow: 0 1px 6px rgba(0,0,0,.3); }
+  #back, #quit { position: absolute; z-index: 1000; top: calc(env(safe-area-inset-top) + 10px); left: 10px; padding: 10px 14px; border: 0; border-radius: 10px; background: #fff; font-size: 16px; box-shadow: 0 1px 6px rgba(0,0,0,.3); }
+  #quit { left: auto; right: 10px; color: #d70015; font-weight: 600; }
+  #bye { display: none; position: fixed; inset: 0; z-index: 2000; background: #f2f2f7; align-items: center; justify-content: center; flex-direction: column; text-align: center; padding: 24px; color: #333; }
+  #bye button { margin-top: 20px; padding: 12px 20px; font-size: 16px; border: 0; border-radius: 10px; background: #007aff; color: #fff; }
   #status { position: absolute; z-index: 1000; top: 50%; left: 50%; transform: translate(-50%,-50%); background: rgba(255,255,255,.95); padding: 16px 20px; border-radius: 12px; text-align: center; max-width: 80%; display: none; }
   #cards { position: absolute; z-index: 1000; left: 0; right: 0; bottom: 0; display: flex; gap: 12px; overflow-x: auto; padding: 8px 12px calc(env(safe-area-inset-bottom) + 12px); scroll-snap-type: x mandatory; }
   .card { flex: 0 0 250px; scroll-snap-align: center; background: #fff; border-radius: 14px; padding: 12px 14px; box-shadow: 0 1px 6px rgba(0,0,0,.3); border: 2px solid transparent; }
@@ -43,8 +46,14 @@
   <div id="list"></div>
   <button class="primary" id="go">マップを表示</button>
 </div>
+<div id="bye">
+  <div style="font-size:22px;font-weight:600">ご利用ありがとうございました</div>
+  <div style="margin-top:8px;font-size:15px;color:#666">このまま画面を閉じてください</div>
+  <button id="restart">もう一度探す</button>
+</div>
 <div id="mapView">
   <button id="back">‹ 戻る</button>
+  <button id="quit">終了</button>
   <div id="map"></div>
   <div id="status"></div>
   <div id="cards"></div>
@@ -88,6 +97,13 @@ refresh();
 const chainOf = name => CHAINS.find(c => new RegExp(c.re, "i").test(name)) || OTHER;
 $("go").onclick = () => { $("select").style.display = "none"; $("mapView").style.display = "block"; startMap(); };
 $("back").onclick = () => { $("mapView").style.display = "none"; $("select").style.display = "flex"; };
+// 終了：閉じられる場合はタブを閉じ、閉じられない場合（Safari等）は終了画面を出す
+$("quit").onclick = () => {
+  window.close();
+  $("mapView").style.display = "none";
+  $("bye").style.display = "flex";
+};
+$("restart").onclick = () => { $("bye").style.display = "none"; $("select").style.display = "flex"; };
 
 function status(msg) { const s = $("status"); s.style.display = msg ? "block" : "none"; s.textContent = msg || ""; }
 
