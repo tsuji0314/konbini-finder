@@ -26,7 +26,9 @@
   #mapView { display: none; position: fixed; inset: 0; }
   #map { position: absolute; inset: 0; }
   #back, #quit { position: absolute; z-index: 1000; top: calc(env(safe-area-inset-top) + 10px); left: 10px; padding: 10px 14px; border: 0; border-radius: 10px; background: #fff; font-size: 16px; box-shadow: 0 1px 6px rgba(0,0,0,.3); }
-  #quit { left: auto; right: 10px; color: #d70015; font-weight: 600; }
+  #quit { left: auto; right: 10px; }
+  .quit { color: #d70015; font-weight: 600; }
+  #quit2 { padding: 8px 14px; border: 0; border-radius: 10px; background: #fff; font-size: 16px; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
   #bye { display: none; position: fixed; inset: 0; z-index: 2000; background: #f2f2f7; align-items: center; justify-content: center; flex-direction: column; text-align: center; padding: 24px; color: #333; }
   #bye button { margin-top: 20px; padding: 12px 20px; font-size: 16px; border: 0; border-radius: 10px; background: #007aff; color: #fff; }
   #status { position: absolute; z-index: 1000; top: 50%; left: 50%; transform: translate(-50%,-50%); background: rgba(255,255,255,.95); padding: 16px 20px; border-radius: 12px; text-align: center; max-width: 80%; display: none; }
@@ -36,12 +38,19 @@
   .card b { display: block; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .card span { color: #666; font-size: 14px; }
   .card a { display: inline-block; margin-top: 8px; padding: 8px 12px; border-radius: 8px; background: var(--c); color: #fff; text-decoration: none; font-size: 14px; }
+  .gm-pin { display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; }
+  .gm-dot { border: 2px solid #fff; border-radius: 50%; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+  .gm-pin .store-label { background: #fff; white-space: nowrap; }
+  #credit { position: absolute; z-index: 1000; top: calc(env(safe-area-inset-top) + 18px); left: 50%; transform: translateX(-50%); font-size: 11px; color: #555; background: rgba(255,255,255,.8); padding: 2px 6px; border-radius: 6px; display: none; }
   .store-label { border: 0; border-radius: 8px; padding: 6px 8px; box-shadow: 0 1px 6px rgba(0,0,0,.25); font-size: 13px; font-weight: 600; color: #222; }
 </style>
 </head>
 <body>
 <div id="select">
-  <h1>コンビニを選択</h1>
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-right:16px">
+    <h1>コンビニを選択</h1>
+    <button class="quit" id="quit2">終了</button>
+  </div>
   <p style="margin:0 20px;color:#666;font-size:14px">複数選べます。選んだ中で一番近いお店を表示します。</p>
   <div id="list"></div>
   <button class="primary" id="go">マップを表示</button>
@@ -53,9 +62,10 @@
 </div>
 <div id="mapView">
   <button id="back">‹ 戻る</button>
-  <button id="quit">終了</button>
+  <button class="quit" id="quit">終了</button>
   <div id="map"></div>
   <div id="status"></div>
+  <div id="credit">店舗データ © <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a></div>
   <div id="cards"></div>
 </div>
 <script>
@@ -98,24 +108,89 @@ const chainOf = name => CHAINS.find(c => new RegExp(c.re, "i").test(name)) || OT
 $("go").onclick = () => { $("select").style.display = "none"; $("mapView").style.display = "block"; startMap(); };
 $("back").onclick = () => { $("mapView").style.display = "none"; $("select").style.display = "flex"; };
 // 終了：閉じられる場合はタブを閉じ、閉じられない場合（Safari等）は終了画面を出す
-$("quit").onclick = () => {
+$("quit").onclick = $("quit2").onclick = () => {
   window.close();
   $("mapView").style.display = "none";
+  $("select").style.display = "none";
   $("bye").style.display = "flex";
 };
 $("restart").onclick = () => { $("bye").style.display = "none"; $("select").style.display = "flex"; };
 
 function status(msg) { const s = $("status"); s.style.display = msg ? "block" : "none"; s.textContent = msg || ""; }
 
-function initMap() {
-  if (map) return map.invalidateSize();
-  map = L.map("map", { zoomControl: false }).setView([36.5, 138], 5); // 位置取得前は日本全体を表示
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
-}
+// ===== 地図 =====
+// Google Maps の APIキー。空のときは代わりに国土地理院の地図を使う。
+// ※キーはページを見た人に見えるので、Google Cloud で「HTTPリファラー」制限を必ずかけること。
+const GOOGLE_MAPS_API_KEY = "AIzaSyDEmApDxxrqkFsZ7Ok1y0seltOFs3veisg";
 
-function startMap() {
+const esc = t => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const JAPAN = [36.5, 138, 5]; // 位置取得前は日本全体を表示
+
+// Google マップ版
+const googleMap = {
+  overlays: [],
+  async init() {
+    if (map) return;
+    await new Promise((ok, ng) => {
+      window.gm_authFailure = () => status("Google マップを表示できません。APIキーの設定（有効なAPI・リファラー制限・請求先）を確認してください。");
+      window.__gmReady = ok;
+      const sc = document.createElement("script");
+      sc.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(GOOGLE_MAPS_API_KEY)}&language=ja&region=JP&loading=async&callback=__gmReady`;
+      sc.onerror = () => ng(new Error("load"));
+      document.head.appendChild(sc);
+    });
+    const { Map } = await google.maps.importLibrary("maps");
+    await google.maps.importLibrary("marker");
+    map = new Map($("map"), { center: { lat: JAPAN[0], lng: JAPAN[1] }, zoom: JAPAN[2], mapId: "DEMO_MAP_ID",
+      disableDefaultUI: true, clickableIcons: false, gestureHandling: "greedy" });
+    $("credit").style.display = "block";
+  },
+  clear() { this.overlays.forEach(o => o.map = null); this.overlays = []; },
+  setView(lat, lon, z) { map.setCenter({ lat, lng: lon }); map.setZoom(z); },
+  dot(lat, lon, color, size, label, onclick) {
+    const el = document.createElement("div");
+    el.className = "gm-pin";
+    el.style.transform = `translateY(${size / 2 + 2}px)`; // 点の中心を座標に合わせる
+    el.innerHTML = (label ? `<div class="store-label">${esc(label)}</div>` : "") +
+      `<div class="gm-dot" style="background:${color};width:${size}px;height:${size}px"></div>`;
+    if (onclick) el.addEventListener("click", onclick);
+    this.overlays.push(new google.maps.marker.AdvancedMarkerElement({ map, position: { lat, lng: lon }, content: el }));
+  },
+  panTo(lat, lon) { map.panTo({ lat, lng: lon }); },
+  fit(points) {
+    const b = new google.maps.LatLngBounds();
+    points.forEach(([lat, lng]) => b.extend({ lat, lng }));
+    map.fitBounds(b, { top: 80, left: 60, right: 60, bottom: 160 });
+  },
+};
+
+// 地理院地図版（APIキーがないとき）
+const gsiMap = {
+  async init() {
+    if (map) return map.invalidateSize();
+    map = L.map("map", { zoomControl: false }).setView([JAPAN[0], JAPAN[1]], JAPAN[2]);
+    L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png", { maxZoom: 18,
+      attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">地理院タイル</a> | 店舗データ © OpenStreetMap' }).addTo(map);
+    layer = L.layerGroup().addTo(map);
+  },
+  clear() { layer.clearLayers(); },
+  setView(lat, lon, z) { map.setView([lat, lon], z); },
+  dot(lat, lon, color, size, label, onclick) {
+    const m = L.circleMarker([lat, lon], { radius: size / 2, color: "#fff", weight: label ? 2 : 3, fillColor: color, fillOpacity: 1 }).addTo(layer);
+    if (label) m.bindTooltip(esc(label), { permanent: true, direction: "top", offset: [0, -12], className: "store-label" });
+    if (onclick) m.on("click", onclick);
+  },
+  panTo(lat, lon) { map.panTo([lat, lon]); },
+  fit(points) { map.fitBounds(L.latLngBounds(points), { padding: [60, 60], paddingBottomRight: [60, 140] }); },
+};
+
+const M = GOOGLE_MAPS_API_KEY ? googleMap : gsiMap;
+
+async function startMap() {
   $("cards").innerHTML = "";
-  initMap();
+  try { await M.init(); }
+  catch (e) { return status("地図を読み込めませんでした。通信状況を確認してください。"); }
+  M.clear();
   status("現在地を取得中…");
   if (!navigator.geolocation) return status("このブラウザは位置情報に対応していません。");
   navigator.geolocation.getCurrentPosition(
@@ -146,10 +221,8 @@ function dist(a, b, c, d) {
 }
 
 async function search(lat, lon) {
-  if (layer) layer.remove();
-  layer = L.layerGroup().addTo(map);
-  map.setView([lat, lon], 15);
-  L.circleMarker([lat, lon], { radius: 8, color: "#fff", weight: 3, fillColor: "#007aff", fillOpacity: 1 }).addTo(layer);
+  M.setView(lat, lon, 15);
+  M.dot(lat, lon, "#007aff", 16); // 現在地
 
   const all = allSelected();
   const label = all ? "コンビニ" : [...selected].map(c => c.name).join("・");
@@ -171,28 +244,25 @@ async function search(lat, lon) {
 }
 
 function show(stores, lat, lon) {
-  const markers = [], cards = [];
+  const cards = [];
   const box = $("cards");
   const select = i => {
     cards.forEach((el, j) => el.classList.toggle("sel", i === j));
     cards[i].scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-    map.panTo([stores[i].lat, stores[i].lon]);
+    M.panTo(stores[i].lat, stores[i].lon);
   };
   stores.forEach((s, i) => {
     const c = s.c;
-    const m = L.circleMarker([s.lat, s.lon], { radius: 10, color: "#fff", weight: 2, fillColor: c.color, fillOpacity: 1 }).addTo(layer);
-    m.bindTooltip(s.name.replace(/</g, "&lt;").replace(/>/g, "&gt;"), { permanent: true, direction: "top", offset: [0, -12], className: "store-label" });
-    m.on("click", () => select(i));
-    markers.push(m);
+    M.dot(s.lat, s.lon, c.color, 20, s.name, () => select(i));
     const dt = s.d < 1000 ? Math.round(s.d) + "m" : (s.d / 1000).toFixed(1) + "km";
     const el = document.createElement("div");
     el.className = "card"; el.style.setProperty("--c", c.color);
-    el.innerHTML = `<b>${s.name.replace(/</g, "&lt;")}</b><span>現在地から ${dt}</span><br><a href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}&travelmode=walking" target="_blank" rel="noopener">Googleマップで経路</a>`;
+    el.innerHTML = `<b>${esc(s.name)}</b><span>現在地から ${dt}</span><br><a href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}&travelmode=walking" target="_blank" rel="noopener">Googleマップで経路</a>`;
     el.onclick = e => { if (e.target.tagName !== "A") select(i); };
     box.appendChild(el); cards.push(el);
   });
   cards[0].classList.add("sel");
-  map.fitBounds(L.latLngBounds([[lat, lon], ...stores.slice(0, 5).map(s => [s.lat, s.lon])]), { padding: [60, 60], paddingBottomRight: [60, 140] });
+  M.fit([[lat, lon], ...stores.slice(0, 5).map(s => [s.lat, s.lon])]);
 }
 </script>
 </body>
