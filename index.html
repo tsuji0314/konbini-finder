@@ -107,14 +107,36 @@ $("restart").onclick = () => { $("bye").style.display = "none"; $("select").styl
 
 function status(msg) { const s = $("status"); s.style.display = msg ? "block" : "none"; s.textContent = msg || ""; }
 
+function initMap() {
+  if (map) return map.invalidateSize();
+  map = L.map("map", { zoomControl: false }).setView([36.5, 138], 5); // 位置取得前は日本全体を表示
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+}
+
 function startMap() {
   $("cards").innerHTML = "";
+  initMap();
   status("現在地を取得中…");
   if (!navigator.geolocation) return status("このブラウザは位置情報に対応していません。");
   navigator.geolocation.getCurrentPosition(
     p => search(p.coords.latitude, p.coords.longitude),
-    () => status("位置情報を取得できません。設定 > プライバシー > 位置情報サービス でSafariを許可してください。"),
+    e => status(e.code === 1
+      ? "位置情報の利用が許可されていません。ブラウザ（スマホの場合は 設定 > プライバシー > 位置情報サービス）で許可してから、もう一度お試しください。"
+      : "現在地を取得できませんでした。電波の良い場所で、もう一度お試しください。"),
     { enableHighAccuracy: true, timeout: 15000 });
+}
+
+// 検索サーバー（混雑・エラー時は次のサーバーを試す）
+const OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter", "https://overpass.private.coffee/api/interpreter"];
+async function overpass(q) {
+  for (const url of OVERPASS) {
+    try {
+      const res = await fetch(url, { method: "POST", body: "data=" + encodeURIComponent(q) });
+      const data = await res.json();
+      if (Array.isArray(data.elements)) return data;
+    } catch (e) { /* 次のサーバーへ */ }
+  }
+  return null;
 }
 
 function dist(a, b, c, d) {
@@ -124,10 +146,6 @@ function dist(a, b, c, d) {
 }
 
 async function search(lat, lon) {
-  if (!map) {
-    map = L.map("map", { zoomControl: false });
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
-  }
   if (layer) layer.remove();
   layer = L.layerGroup().addTo(map);
   map.setView([lat, lon], 15);
@@ -139,11 +157,8 @@ async function search(lat, lon) {
   status(`${label}を探しています…`);
   for (const r of [500, 1500, 5000, 15000]) {
     const q = `[out:json][timeout:25];nwr["shop"="convenience"]${filter}(around:${r},${lat},${lon});out center 300;`;
-    let data;
-    try {
-      const res = await fetch("https://overpass-api.de/api/interpreter", { method: "POST", body: "data=" + encodeURIComponent(q) });
-      data = await res.json();
-    } catch (e) { return status("検索に失敗しました。通信状況を確認してください。"); }
+    const data = await overpass(q);
+    if (!data) return status("検索に失敗しました。少し待ってから、もう一度お試しください。");
     const stores = data.elements.map(e => {
       const la = e.lat ?? e.center?.lat, lo = e.lon ?? e.center?.lon;
       const name = e.tags.name || e.tags.brand || "";
