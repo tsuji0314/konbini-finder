@@ -156,7 +156,7 @@ function show(stores, lat, lon) {
     const dt = s.d < 1000 ? Math.round(s.d) + "m" : (s.d / 1000).toFixed(1) + "km";
     const el = document.createElement("div");
     el.className = "card"; el.style.setProperty("--c", c.color);
-    el.innerHTML = `<b>${s.name.replace(/</g, "&lt;")}</b><span>現在地から ${dt}</span><br><a href="https://maps.apple.com/?daddr=${s.lat},${s.lon}&dirflg=w">経路を表示</a>`;
+    el.innerHTML = `<b>${s.name.replace(/</g, "&lt;")}</b><span>現在地から ${dt}</span><br><a href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}&travelmode=walking" target="_blank" rel="noopener">Googleマップで経路</a>`;
     el.onclick = e => { if (e.target.tagName !== "A") select(i); };
     box.appendChild(el); cards.push(el);
   });
