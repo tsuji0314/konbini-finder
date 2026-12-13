@@ -32,6 +32,9 @@
   #bye { display: none; position: fixed; inset: 0; z-index: 2000; background: #f2f2f7; align-items: center; justify-content: center; flex-direction: column; text-align: center; padding: 24px; color: #333; }
   #bye button { margin-top: 20px; padding: 12px 20px; font-size: 16px; border: 0; border-radius: 10px; background: #007aff; color: #fff; }
   #status { white-space: pre-line; position: absolute; z-index: 1000; top: 50%; left: 50%; transform: translate(-50%,-50%); background: rgba(255,255,255,.95); padding: 16px 20px; border-radius: 12px; text-align: center; max-width: 80%; display: none; }
+  #nav { display: none; position: absolute; z-index: 1000; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 130px); gap: 10px; }
+  #nav button { flex: 1; padding: 12px; font-size: 15px; font-weight: 600; border: 0; border-radius: 12px; background: #007aff; color: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.3); }
+  #nav button:disabled { background: #b0b0b5; }
   #cards { position: absolute; z-index: 1000; left: 0; right: 0; bottom: 0; display: flex; gap: 12px; overflow-x: auto; padding: 8px 12px calc(env(safe-area-inset-bottom) + 12px); scroll-snap-type: x mandatory; }
   .card { flex: 0 0 250px; scroll-snap-align: center; background: #fff; border-radius: 14px; padding: 12px 14px; box-shadow: 0 1px 6px rgba(0,0,0,.3); border: 2px solid transparent; }
   .card.sel { border-color: var(--c); }
@@ -66,6 +69,7 @@
   <div id="map"></div>
   <div id="status"></div>
   <div id="credit">店舗データ © <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a></div>
+  <div id="nav"><button id="prev">‹ 前のコンビニ</button><button id="next">次に近いコンビニ ›</button></div>
   <div id="cards"></div>
 </div>
 <script>
@@ -143,7 +147,6 @@ const googleMap = {
     await google.maps.importLibrary("marker");
     map = new Map($("map"), { center: { lat: JAPAN[0], lng: JAPAN[1] }, zoom: JAPAN[2], mapId: "DEMO_MAP_ID",
       disableDefaultUI: true, clickableIcons: false, gestureHandling: "greedy" });
-    $("credit").style.display = "block";
   },
   clear() { this.overlays.forEach(o => o.map = null); this.overlays = []; },
   setView(lat, lon, z) { map.setCenter({ lat, lng: lon }); map.setZoom(z); },
@@ -187,7 +190,7 @@ const gsiMap = {
 const M = GOOGLE_MAPS_API_KEY ? googleMap : gsiMap;
 
 async function startMap() {
-  $("cards").innerHTML = "";
+  $("cards").innerHTML = ""; $("nav").style.display = "none"; shown = null;
   try { await M.init(); }
   catch (e) { return status("地図を読み込めませんでした。通信状況を確認してください。"); }
   M.clear();
@@ -234,50 +237,87 @@ function dist(a, b, c, d) {
   return 2 * R * Math.asin(Math.sqrt(x));
 }
 
+// Google のお店検索（Places API）。近い順に最大20件ずつ取り、選んだチェーンだけ残す。
+async function googleSearch(lat, lon, all) {
+  const { Place, SearchNearbyRankPreference, SearchByTextRankPreference } = await google.maps.importLibrary("places");
+  const center = { lat, lng: lon }, fields = ["displayName", "location"], common = { fields, language: "ja", region: "jp", maxResultCount: 20 };
+  const lists = all
+    ? [(await Place.searchNearby({ ...common, includedPrimaryTypes: ["convenience_store"],
+        rankPreference: SearchNearbyRankPreference.DISTANCE, locationRestriction: { center, radius: 50000 } })).places]
+    : await Promise.all([...selected].map(c => Place.searchByText({ ...common, textQuery: c.name, includedType: "convenience_store",
+        rankPreference: SearchByTextRankPreference.DISTANCE, locationBias: { center, radius: 50000 } }).then(r => r.places)));
+  return lists.flat().map(p => {
+    const name = p.displayName || "", la = p.location.lat(), lo = p.location.lng();
+    return { name, c: chainOf(name), lat: la, lon: lo, d: dist(lat, lon, la, lo) };
+  }).filter(s => all || selected.has(s.c));
+}
+
+// OpenStreetMap のお店検索（Overpass）。見つかるまで範囲を広げる。
+async function osmSearch(lat, lon, all, label) {
+  const filter = all ? "" : `["name"~"${[...selected].map(c => c.re).join("|")}",i]`;
+  for (const r of [700, 3000, 15000]) {
+    status(`${label}を探しています…\n（半径${r < 1000 ? r + "m" : r / 1000 + "km"}）`);
+    const q = `[out:json][timeout:25];nwr["shop"="convenience"]${filter}(around:${r},${lat},${lon});out center 300;`;
+    const data = await overpass(q);
+    if (!data) return null;
+    const stores = data.elements.map(e => {
+      const la = e.lat ?? e.center?.lat, lo = e.lon ?? e.center?.lon;
+      const name = e.tags.name || e.tags.brand || "";
+      const c = chainOf(name + " " + (e.tags.brand || ""));
+      return { name: name || c.name, c, lat: la, lon: lo, d: dist(lat, lon, la, lo) };
+    }).filter(s => s.lat != null && (all || s.c !== OTHER));
+    if (stores.length) return stores;
+  }
+  return [];
+}
+
 async function search(lat, lon) {
   M.setView(lat, lon, 15);
   M.dot(lat, lon, "#007aff", 16); // 現在地
 
   const all = allSelected();
   const label = all ? "コンビニ" : [...selected].map(c => c.name).join("・");
-  const filter = all ? "" : `["name"~"${[...selected].map(c => c.re).join("|")}",i]`;
-  for (const r of [700, 3000, 15000]) {
-    status(`${label}を探しています…\n（半径${r < 1000 ? r + "m" : r / 1000 + "km"}）`);
-    const q = `[out:json][timeout:25];nwr["shop"="convenience"]${filter}(around:${r},${lat},${lon});out center 300;`;
-    const data = await overpass(q);
-    if (!data) return status("検索に失敗しました。少し待ってから、もう一度お試しください。");
-    const stores = data.elements.map(e => {
-      const la = e.lat ?? e.center?.lat, lo = e.lon ?? e.center?.lon;
-      const name = e.tags.name || e.tags.brand || "";
-      const c = chainOf(name + " " + (e.tags.brand || ""));
-      return { name: name || c.name, c, lat: la, lon: lo, d: dist(lat, lon, la, lo) };
-    }).filter(s => s.lat != null && (all || s.c !== OTHER)).sort((a, b) => a.d - b.d).slice(0, 1);
-    if (stores.length) { status(""); return show(stores, lat, lon); }
+  status(`${label}を探しています…`);
+  let stores = null;
+  if (M === googleMap) {
+    try { stores = await googleSearch(lat, lon, all); }
+    catch (e) { console.warn("Google のお店検索が使えないため OpenStreetMap で探します:", e); }
   }
-  status(`${label}が近くに見つかりませんでした。`);
+  // OpenStreetMap のデータを使うときは、Googleマップ上にクレジットを出す
+  $("credit").style.display = !stores && M === googleMap ? "block" : "none";
+  if (!stores) stores = await osmSearch(lat, lon, all, label);
+  if (!stores) return status("検索に失敗しました。少し待ってから、もう一度お試しください。");
+  stores = stores.sort((a, b) => a.d - b.d).slice(0, 20);
+  if (!stores.length) return status(`${label}が近くに見つかりませんでした。`);
+  status("");
+  show(stores, lat, lon);
 }
 
-function show(stores, lat, lon) {
-  const cards = [];
-  const box = $("cards");
-  const select = i => {
-    cards.forEach((el, j) => el.classList.toggle("sel", i === j));
-    cards[i].scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-    M.panTo(stores[i].lat, stores[i].lon);
-  };
-  stores.forEach((s, i) => {
-    const c = s.c;
-    M.dot(s.lat, s.lon, c.color, 20, s.name, () => select(i));
-    const dt = s.d < 1000 ? Math.round(s.d) + "m" : (s.d / 1000).toFixed(1) + "km";
-    const el = document.createElement("div");
-    el.className = "card"; el.style.setProperty("--c", c.color);
-    el.innerHTML = `<b>${esc(s.name)}</b><span>現在地から ${dt}</span><br><a href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}&travelmode=walking" target="_blank" rel="noopener">Googleマップで経路</a>`;
-    el.onclick = e => { if (e.target.tagName !== "A") select(i); };
-    box.appendChild(el); cards.push(el);
-  });
-  cards[0].classList.add("sel");
-  M.fit([[lat, lon], ...stores.slice(0, 5).map(s => [s.lat, s.lon])]);
+// 近い順に並んだお店を1件ずつ表示。「次に近い」「前のお店」で切り替える。
+let shown = null; // { stores, lat, lon, i }
+function show(stores, lat, lon) { shown = { stores, lat, lon, i: 0 }; render(); }
+function step(n) {
+  if (!shown) return;
+  const i = shown.i + n;
+  if (i < 0 || i >= shown.stores.length) return;
+  shown.i = i; render();
 }
+function render() {
+  const { stores, lat, lon, i } = shown, s = stores[i], c = s.c;
+  M.clear();
+  M.dot(lat, lon, "#007aff", 16); // 現在地
+  M.dot(s.lat, s.lon, c.color, 20, s.name);
+  const dt = s.d < 1000 ? Math.round(s.d) + "m" : (s.d / 1000).toFixed(1) + "km";
+  $("cards").innerHTML = `<div class="card sel" style="--c:${c.color}"><b>${esc(s.name)}</b>` +
+    `<span>${i + 1}件目 / 現在地から ${dt}</span><br>` +
+    `<a href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}&travelmode=walking" target="_blank" rel="noopener">Googleマップで経路</a></div>`;
+  $("prev").disabled = i === 0;
+  $("next").disabled = i === stores.length - 1;
+  $("nav").style.display = "flex";
+  M.fit([[lat, lon], [s.lat, s.lon]]);
+}
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
 </script>
 </body>
 </html>
