@@ -31,6 +31,7 @@
   .card b { display: block; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .card span { color: #666; font-size: 14px; }
   .card a { display: inline-block; margin-top: 8px; padding: 8px 12px; border-radius: 8px; background: var(--c); color: #fff; text-decoration: none; font-size: 14px; }
+  .store-label { border: 0; border-radius: 8px; padding: 6px 8px; box-shadow: 0 1px 6px rgba(0,0,0,.25); font-size: 13px; font-weight: 600; color: #222; }
 </style>
 </head>
 <body>
@@ -113,7 +114,7 @@ async function search(lat, lon) {
     const stores = data.elements.map(e => {
       const la = e.lat ?? e.center?.lat, lo = e.lon ?? e.center?.lon;
       return { name: e.tags.name || c.name, lat: la, lon: lo, d: dist(lat, lon, la, lo) };
-    }).filter(s => s.lat != null).sort((a, b) => a.d - b.d).slice(0, 20);
+    }).filter(s => s.lat != null).sort((a, b) => a.d - b.d).slice(0, 1);
     if (stores.length) { status(""); return show(stores, lat, lon, c); }
   }
   status(`${c.name}が近くに見つかりませんでした。`);
@@ -129,6 +130,7 @@ function show(stores, lat, lon, c) {
   };
   stores.forEach((s, i) => {
     const m = L.circleMarker([s.lat, s.lon], { radius: 10, color: "#fff", weight: 2, fillColor: c.color, fillOpacity: 1 }).addTo(layer);
+    m.bindTooltip(s.name.replace(/</g, "&lt;").replace(/>/g, "&gt;"), { permanent: true, direction: "top", offset: [0, -12], className: "store-label" });
     m.on("click", () => select(i));
     markers.push(m);
     const dt = s.d < 1000 ? Math.round(s.d) + "m" : (s.d / 1000).toFixed(1) + "km";
